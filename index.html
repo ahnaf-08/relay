@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CodeDrop — Free File Share</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 16px; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 20px; margin-bottom: 24px; }
+    .code { font-size: 2rem; font-weight: 700; letter-spacing: 0.25em; margin: 12px 0; }
+    button { padding: 10px 16px; border-radius: 8px; border: 1px solid #222; background: #222; color: #fff; cursor: pointer; }
+    input[type="text"] { padding: 10px; font-size: 1.1rem; letter-spacing: 0.2em; width: 180px; }
+    ul { padding-left: 20px; }
+  </style>
+</head>
+<body>
+  <h1>CodeDrop</h1>
+
+  <div class="card">
+    <h2>Send Files</h2>
+    <input id="fileInput" type="file" multiple />
+    <button id="sendBtn" type="button">Generate Code &amp; Upload</button>
+    <div id="sendStatus"></div>
+    <div id="generatedCode" class="code"></div>
+  </div>
+
+  <div class="card">
+    <h2>Receive Files</h2>
+    <input id="codeInput" type="text" maxlength="6" placeholder="123456" />
+    <button id="receiveBtn" type="button">Fetch Files</button>
+    <div id="receiveStatus"></div>
+    <ul id="fileList"></ul>
+  </div>
+
+  <script>
+    const SUPABASE_URL = "https://YOUR-PROJECT-ID.supabase.co";
+    const SUPABASE_ANON_KEY = "YOUR-ANON-KEY";
+    const BUCKET = "shared-files";
+
+    const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    function random6DigitCode() {
+      return String(Math.floor(100000 + Math.random() * 900000));
+    }
+
+    document.getElementById("sendBtn").addEventListener("click", async () => {
+      const files = Array.from(document.getElementById("fileInput").files || []);
+      const statusEl = document.getElementById("sendStatus");
+      const codeEl = document.getElementById("generatedCode");
+      codeEl.textContent = "";
+
+      if (!files.length) {
+        statusEl.textContent = "Select at least one file first.";
+        return;
+      }
+
+      statusEl.textContent = "Uploading files...";
+      const code = random6DigitCode();
+      const uploadedMeta = [];
+
+      for (const file of files) {
+        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+        const storagePath = `${code}/${Date.now()}_${safeName}`;
+
+        const { error: uploadError } = await db.storage
+          .from(BUCKET)
+          .upload(storagePath, file, { upsert: false });
+
+        if (uploadError) {
+          statusEl.textContent = `Upload failed: ${uploadError.message}`;
+          return;
+        }
+
+        const { data: pubData } = db.storage.from(BUCKET).getPublicUrl(storagePath);
+        uploadedMeta.push({
+          name: file.name,
+          size: file.size,
+          path: storagePath,
+          url: pubData.publicUrl
+        });
+      }
+
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      const { error: insertError } = await db.from("transfers").insert({
+        code,
+        files: uploadedMeta,
+        expires_at: expiresAt
+      });
+
+      if (insertError) {
+        statusEl.textContent = `Database error: ${insertError.message}`;
+        return;
+      }
+
+      statusEl.textContent = "Ready! Share this code (expires in 10 minutes):";
+      codeEl.textContent = code;
+    });
+
+    document.getElementById("receiveBtn").addEventListener("click", async () => {
+      const code = document.getElementById("codeInput").value.trim();
+      const statusEl = document.getElementById("receiveStatus");
+      const listEl = document.getElementById("fileList");
+      listEl.innerHTML = "";
+
+      if (!/^\d{6}$/.test(code)) {
+        statusEl.textContent = "Enter a valid 6-digit numeric code.";
+        return;
+      }
+
+      statusEl.textContent = "Looking up transfer...";
+      const { data, error } = await db
+        .from("transfers")
+        .select("*")
+        .eq("code", code)
+        .gt("expires_at", new Date().toISOString())
+        .maybeSingle();
+
+      if (error) {
+        statusEl.textContent = `Lookup error: ${error.message}`;
+        return;
+      }
+
+      if (!data) {
+        statusEl.textContent = "Code not found or expired.";
+        return;
+      }
+
+      statusEl.textContent = `Found ${data.files.length} file(s):`;
+      for (const item of data.files) {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.href = item.url;
+        a.textContent = `${item.name} (${Math.max(1, Math.round(item.size / 1024))} KB)`;
+        a.download = item.name;
+        a.target = "_blank";
+        li.appendChild(a);
+        listEl.appendChild(li);
+      }
+    });
+  </script>
+</body>
+</html>
